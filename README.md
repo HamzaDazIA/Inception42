@@ -2,337 +2,201 @@
 
 # Inception
 
-## Table of Contents
+**A Docker Compose infrastructure project with WordPress, NGINX, MariaDB, and five supporting services.**
 
-- [Description](#description)
-- [Project Description](#project-description)
-  - [Virtual Machines vs Docker](#virtual-machines-vs-docker)
-  - [Secrets vs Environment Variables](#secrets-vs-environment-variables)
-  - [Docker Network vs Host Network](#docker-network-vs-host-network)
-  - [Docker Volumes vs Bind Mounts](#docker-volumes-vs-bind-mounts)
-- [Architecture](#architecture)
-- [Services](#services)
-- [Instructions](#instructions)
-- [Resources](#resources)
+Each service is built from a Debian Bookworm base using a custom Dockerfile. The project explores container images, service networking, TLS, persistent storage, and automated service initialization.
 
----
-
-## Description
-
-Inception is a system administration project from the 42 curriculum. The goal is to set up a small infrastructure composed of multiple services running inside **Docker containers**, all orchestrated with **Docker Compose** inside a virtual machine.
-
-The infrastructure includes:
-
-- **NGINX** — the sole entry point, serving as a reverse proxy with TLSv1.2/TLSv1.3 encryption on port 443.
-- **WordPress** — a CMS powered by PHP-FPM 8.2, installed and configured automatically via WP-CLI.
-- **MariaDB** — the relational database backend for WordPress.
-
-In addition, the following **bonus services** extend the infrastructure:
-
-- **Redis** — in-memory object cache for WordPress.
-- **Adminer** — a lightweight web UI for database management.
-- **vsftpd (FTP)** — FTP access to the WordPress files volume.
-- **Static website** — a simple HTML page served by Lighttpd.
-- **cAdvisor** — a container monitoring dashboard by Google.
-
-Every container is built from **Debian Bookworm** — no pre-built images from Docker Hub are used. Sensitive credentials are handled via Docker secrets (never hardcoded), and persistent data is stored on bind-mounted host volumes.
-
----
-
-## Project Description
-
-### Why Docker?
-
-This project uses **Docker** to containerize each service into its own isolated environment. Docker Compose orchestrates the multi-container setup, defining networks, volumes, secrets, and dependencies declaratively in a single `docker-compose.yml` file. Each service has its own `Dockerfile` that builds from `debian:bookworm`, installs only the required packages, and runs a custom entrypoint script.
-
-The sources included in the project are:
-
-| Service    | Key Software                  | Source / Origin                                   |
-|------------|-------------------------------|---------------------------------------------------|
-| NGINX      | nginx, openssl                | Debian APT repositories                           |
-| WordPress  | PHP-FPM 8.2, WP-CLI          | Debian APT + WP-CLI official phar from GitHub     |
-| MariaDB    | mariadb-server                | Debian APT repositories                           |
-| Redis      | redis-server                  | Debian APT repositories                           |
-| Adminer    | PHP built-in server, Adminer  | Adminer v4.8.1 from GitHub releases               |
-| FTP        | vsftpd                        | Debian APT repositories                           |
-| Static site| lighttpd                       | Debian APT repositories                           |
-| cAdvisor   | cadvisor binary               | Google cAdvisor v0.47.0 from GitHub releases      |
-
-### Design Choices
-
-- **TLS termination at NGINX:** Only NGINX exposes a port (443) to the host. All internal communication happens over the Docker bridge network without encryption, which is standard for internal service-to-service traffic.
-- **WP-CLI for automation:** WordPress installation, configuration, user creation, and Redis plugin setup are fully automated — no manual web-based setup is needed.
-- **First-run guards:** Each entrypoint script uses a `/etc/.firstrun` flag file to ensure initialization only runs once, making containers safe to restart.
-- **Secrets over env vars:** All passwords are provided via Docker secrets (`/run/secrets/`), read at runtime by entrypoint scripts.
-
----
-
-### Virtual Machines vs Docker
-
-| Aspect             | Virtual Machine                        | Docker Container                      |
-|--------------------|----------------------------------------|---------------------------------------|
-| **Isolation**      | Full hardware-level isolation via hypervisor (each VM has its own kernel) | Process-level isolation sharing the host kernel via namespaces and cgroups |
-| **Startup time**   | Minutes (boots an entire OS)           | Seconds (starts a process)            |
-| **Resource usage** | Heavy — each VM reserves CPU, RAM, and disk for a full OS | Lightweight — containers share the host kernel and only consume what the process needs |
-| **Portability**    | VM images are large and hypervisor-specific | Docker images are portable across any system running Docker |
-| **Use case**       | Running different operating systems, strong security boundaries | Microservices, reproducible environments, CI/CD pipelines |
-
-**In this project:** Docker was chosen because the goal is to run multiple lightweight Linux services that share the same kernel. A full VM per service would be wasteful. Docker provides fast iteration, declarative orchestration via Compose, and minimal overhead.
-
----
-
-### Secrets vs Environment Variables
-
-| Aspect            | Environment Variables                   | Docker Secrets                         |
-|-------------------|-----------------------------------------|----------------------------------------|
-| **Storage**       | Stored in the container's environment, visible via `docker inspect` or `/proc/<pid>/environ` | Stored encrypted in Docker's internal store, mounted as tmpfs files at `/run/secrets/` |
-| **Visibility**    | Exposed in process listings, logs, and child processes | Only accessible inside the container's filesystem — not visible via inspect or logs |
-| **Persistence**   | Set at container creation, immutable    | Mounted at runtime, read from files    |
-| **Security**      | Insecure for passwords — easily leaked  | Designed specifically for sensitive data |
-
-**In this project:** All passwords (database, WordPress admin, FTP) are stored as text files in the `secrets/` directory and injected via Docker Compose secrets. Entrypoint scripts read them from `/run/secrets/` at startup. Non-sensitive configuration (database name, domain, usernames) is passed via `.env` environment variables.
-
----
-
-### Docker Network vs Host Network
-
-| Aspect              | Host Network                           | Docker Bridge Network                  |
-|---------------------|----------------------------------------|----------------------------------------|
-| **Isolation**       | None — container shares the host's network stack directly | Full — each container gets its own network namespace with a virtual interface |
-| **Port conflicts**  | Container ports directly bind to host ports, risking conflicts | Ports are isolated; only explicitly published ports reach the host |
-| **Service discovery**| Must use `localhost` or host IP        | Containers resolve each other by container name (DNS built into Docker) |
-| **Security**        | All host ports are accessible from the container | Containers can only communicate within the same bridge network |
-
-**In this project:** A custom bridge network (`docker-networks`) is used. This allows containers to communicate by name (e.g., WordPress connects to `mariadb:3306`), keeps services isolated from the host, and only exposes the ports that need to be accessible externally (443, 8080, 9090, 9080, 21).
-
----
-
-### Docker Volumes vs Bind Mounts
-
-| Aspect            | Docker Named Volumes                   | Bind Mounts                            |
-|-------------------|----------------------------------------|----------------------------------------|
-| **Management**    | Managed by Docker, stored in Docker's internal storage (`/var/lib/docker/volumes/`) | Maps a specific host directory to the container |
-| **Portability**   | Easier to back up and migrate via Docker commands | Tied to a specific host path           |
-| **Performance**   | Optimized by Docker's storage driver   | Native filesystem performance          |
-| **Flexibility**   | Docker handles permissions and lifecycle | Full control over location and permissions on the host |
-
-**In this project:** Named volumes with `bind` driver options are used — effectively **bind mounts declared as named volumes** in Compose. WordPress data is persisted at `/home/hdazia/data/wordpress` and MariaDB data at `/home/hdazia/data/mariadb`. This gives Docker Compose the lifecycle management of named volumes while storing data at predictable host paths.
-
----
+[Quick start](#quick-start) · [Architecture](#architecture) · [Services](#services) · [Operations](#operations) · [Developer guide](DEV_DOC.md) · [User guide](USER_DOC.md)
 
 ## Architecture
 
-```
-                        ┌──────────────────────────────────────────┐
-         Port 443       │          docker-networks (bridge)        │
-     ───────────────►   │                                          │
-                        │  ┌───────┐    ┌───────────┐   ┌───────┐ │
-                        │  │ NGINX ├───►│ WordPress ├──►│MariaDB│ │
-                        │  │ :443  │    │ PHP-FPM   │   │ :3306 │ │
-                        │  └───────┘    │ :9000     │   └───────┘ │
-                        │               └─────┬─────┘             │
-                        │                     │                   │
-                        │               ┌─────▼─────┐            │
-                        │               │   Redis   │            │
-                        │               │   :6379   │            │
-                        │               └───────────┘            │
-                        │                                         │
-                        │  ┌─────────┐ ┌─────┐ ┌────────┐ ┌────────────┐
-         Port 8080 ────►│  │ Adminer │ │ FTP │ │ Static │ │  cAdvisor  │
-         Port 21   ────►│  │ :8080   │ │ :21 │ │ :9090  │ │   :9080    │
-         Port 9090 ────►│  └─────────┘ └─────┘ └────────┘ └────────────┘
-         Port 9080 ────►│                                         │
-                        └──────────────────────────────────────────┘
-
-                        Volumes:
-                        ─────────
-                        WordPress ──► /home/hdazia/data/wordpress
-                        MariaDB   ──► /home/hdazia/data/mariadb
+```mermaid
+flowchart LR
+    Browser[Browser] -->|HTTPS :443| NGINX
+    NGINX -->|FastCGI :9000| WordPress[WordPress / PHP-FPM]
+    WordPress -->|:3306| MariaDB
+    WordPress -->|:6379| Redis
+    NGINX --- Files[(WordPress files)]
+    WordPress --- Files
+    FTP --- Files
+    MariaDB --- Database[(Database files)]
 ```
 
----
+All services share the `docker-networks` bridge network. NGINX is the WordPress HTTPS entry point; the bonus services also publish their own ports.
 
 ## Services
 
-### Mandatory
+| Service | Purpose | Host access |
+| --- | --- | --- |
+| NGINX | TLS 1.2/1.3 and PHP request forwarding | `https://hdazia.42.fr` |
+| WordPress / PHP-FPM 8.2 | CMS, initialized through WP-CLI | Through NGINX |
+| MariaDB | WordPress database | Internal port 3306 |
+| Redis | WordPress object cache | Internal port 6379 |
+| Adminer | Database administration interface | `http://hdazia.42.fr:8080` |
+| vsftpd | Access to WordPress files | Port 21; passive ports 21000–21010 |
+| Static site / Lighttpd | Standalone HTML page | `http://hdazia.42.fr:9090` |
+| cAdvisor | Container resource monitoring | `http://hdazia.42.fr:9080` |
 
-| Service   | Base Image        | Internal Port | Exposed Port | Role                              |
-|-----------|-------------------|---------------|--------------|-----------------------------------|
-| NGINX     | debian:bookworm   | 443           | 443          | TLS reverse proxy                 |
-| WordPress | debian:bookworm   | 9000          | —            | CMS via PHP-FPM 8.2              |
-| MariaDB   | debian:bookworm   | 3306          | —            | Relational database               |
+## Quick start
 
-### Bonus
+### 1. Prepare the host
 
-| Service      | Base Image        | Internal Port | Exposed Port    | Role                          |
-|--------------|-------------------|---------------|-----------------|-------------------------------|
-| Redis        | debian:bookworm   | 6379          | —               | WordPress object cache        |
-| Adminer      | debian:bookworm   | 8080          | 8080            | Database management web UI    |
-| FTP (vsftpd) | debian:bookworm  | 21            | 21, 21000-21010 | FTP access to WordPress files |
-| Static site  | debian:bookworm   | 9090          | 9090            | Simple HTML page (Lighttpd)   |
-| cAdvisor     | debian:bookworm   | 9080          | 9080            | Container monitoring          |
-
-### Volumes
-
-| Volume    | Host Path                     | Container Path   | Used By                 |
-|-----------|-------------------------------|------------------|-------------------------|
-| WordPress | `/home/hdazia/data/wordpress` | `/var/www/html`  | NGINX, WordPress, FTP   |
-| MariaDB   | `/home/hdazia/data/mariadb`   | `/var/lib/mysql` | MariaDB                 |
-
-### Secrets
-
-| Secret                      | File                                   | Used By            |
-|-----------------------------|----------------------------------------|--------------------|
-| `db_password`               | `secrets/db_password.txt`              | MariaDB, WordPress |
-| `db_root_password`          | `secrets/db_root_password.txt`         | MariaDB, WordPress |
-| `wordpress_admin_password`  | `secrets/wordpress_admin_password.txt` | WordPress          |
-| `wordpress_password`        | `secrets/wordpress_password.txt`       | WordPress          |
-| `ftp_password`              | `secrets/ftp_password.txt`             | FTP                |
-
----
-
-## Instructions
-
-### Prerequisites
-
-- **Docker** and **Docker Compose** installed
-- **Make** installed
-- A Linux host or VM (containers bind-mount to `/home/hdazia/data/`)
-- Add the domain to your `/etc/hosts`:
-  ```
-  127.0.0.1  hdazia.42.fr
-  ```
-
-### Setup
-
-1. **Clone the repository:**
-   ```bash
-   git clone https://github.com/HamzaDazIA/Inception42.git
-   cd Inception42
-   ```
-
-2. **Set your secret passwords** in the `secrets/` directory:
-   ```bash
-   echo "your_db_password"          > secrets/db_password.txt
-   echo "your_db_root_password"     > secrets/db_root_password.txt
-   echo "your_wp_admin_password"    > secrets/wordpress_admin_password.txt
-   echo "your_wp_user_password"     > secrets/wordpress_password.txt
-   echo "your_ftp_password"         > secrets/ftp_password.txt
-   ```
-
-3. **Create the `.env` file** in `srcs/` with your configuration:
-   ```env
-   DOMAIN_NAME=hdazia.42.fr
-   MYSQL_DATABASE=wordpress
-   MYSQL_USER=wpuser
-   WORDPRESS_TITLE=Inception
-   WORDPRESS_ADMIN_USER=admin
-   WORDPRESS_ADMIN_EMAIL=admin@hdazia.42.fr
-   WORDPRESS_USER=author
-   WORDPRESS_EMAIL=author@hdazia.42.fr
-   FTP_USER=ftpuser
-   ```
-
-4. **Create the data directories** on the host:
-   ```bash
-   sudo mkdir -p /home/hdazia/data/wordpress /home/hdazia/data/mariadb
-   ```
-
-### Build & Run
+Use a Linux host or VM with Docker Engine, Docker Compose v2, Make, and permission to run Docker. The Compose file uses Linux host paths.
 
 ```bash
-# Build images and start all services in detached mode
+git clone https://github.com/HamzaDazIA/Inception42.git
+cd Inception42
+sudo mkdir -p /home/hdazia/data/wordpress /home/hdazia/data/mariadb
+mkdir -p secrets
+```
+
+Add this entry to `/etc/hosts` on the machine where you will open the site:
+
+```text
+127.0.0.1 hdazia.42.fr
+```
+
+If Docker runs in a separate VM, use the VM's reachable IP instead of `127.0.0.1`.
+
+### 2. Configure the services
+
+Create `srcs/.env`:
+
+```dotenv
+DOMAIN_NAME=hdazia.42.fr
+MYSQL_DATABASE=wordpress
+MYSQL_USER=wpuser
+WORDPRESS_TITLE=Inception
+WORDPRESS_ADMIN_USER=siteowner
+WORDPRESS_ADMIN_EMAIL=siteowner@example.com
+WORDPRESS_USER=author
+WORDPRESS_EMAIL=author@example.com
+FTP_USER=ftpuser
+```
+
+The NGINX configuration also sets `server_name hdazia.42.fr`. Update [nginx.conf](srcs/requirements/nginx/conf/nginx.conf) and your hosts entry if you choose another domain.
+
+### 3. Create local password files
+
+Create each file below with its own password as plain text:
+
+| File | Purpose |
+| --- | --- |
+| `secrets/db_password.txt` | Database user password |
+| `secrets/db_root_password.txt` | Database root password |
+| `secrets/wordpress_admin_password.txt` | WordPress administrator password |
+| `secrets/wordpress_password.txt` | WordPress author password |
+| `secrets/ftp_password.txt` | FTP password |
+
+Compose mounts these files at `/run/secrets/<secret-name>`. In this local Compose setup, the source files remain ordinary files on the host; this does not provide encrypted Swarm secret storage. Keep `secrets/` and `srcs/.env` out of commits.
+
+### 4. Check the Redis build filename
+
+The repository currently tracks the Redis build file as lowercase `dockerfile`, while Compose uses the default Dockerfile name. On a case-sensitive Linux filesystem, create the expected filename before building:
+
+```bash
+cp srcs/requirements/bonus/redis/dockerfile srcs/requirements/bonus/redis/Dockerfile
+```
+
+Alternatively, configure that service's build definition to use `dockerfile: dockerfile`.
+
+### 5. Build and start
+
+```bash
+docker compose -f srcs/docker-compose.yml config --quiet
 make up
-
-# Stop all services
-make down
-
-# Stop, remove volumes and orphan containers
-make clean
-
-# Full clean — also removes all Docker images
-make fclean
-
-# Rebuild everything from scratch
-make re
+docker compose -f srcs/docker-compose.yml ps
 ```
 
-### Access
+Open `https://hdazia.42.fr`. NGINX generates a self-signed certificate, so a browser certificate warning is expected for this local environment.
 
-| Service        | URL                            |
-|----------------|--------------------------------|
-| WordPress      | `https://hdazia.42.fr`         |
-| Adminer        | `http://hdazia.42.fr:8080`     |
-| Static site    | `http://hdazia.42.fr:9090`     |
-| cAdvisor       | `http://hdazia.42.fr:9080`     |
+WordPress initialization downloads WordPress and plugins. The first startup needs network access and may take longer than later runs.
 
----
+## Operations
 
-## Resources
+| Command | Behavior |
+| --- | --- |
+| `make up` | Build images and start services in the background |
+| `make down` | Stop and remove stack containers and networks |
+| `make clean` | Run Compose down with volume removal and orphan cleanup |
+| `make fclean` | Run `clean`, then `docker image prune -af` |
+| `make re` | Run `fclean`, then build and start |
 
-### Documentation & References
+`make fclean` and `make re` prune **all unused Docker images on the host**, including images unrelated to this project. Use `make down` for a routine stop.
 
-- [Docker Documentation](https://docs.docker.com/) — official Docker reference for images, containers, Compose, networking, volumes, and secrets.
-- [Dockerfile Best Practices](https://docs.docker.com/develop/develop-images/dockerfile_best-practices/) — guidelines for writing efficient Dockerfiles.
-- [Docker Compose Specification](https://docs.docker.com/compose/compose-file/) — full reference for `docker-compose.yml` syntax.
-- [NGINX Documentation](https://nginx.org/en/docs/) — configuration reference for the NGINX web server.
-- [WordPress CLI (WP-CLI)](https://developer.wordpress.org/cli/commands/) — command reference for automating WordPress installation and management.
-- [MariaDB Knowledge Base](https://mariadb.com/kb/en/) — documentation for MariaDB server configuration and SQL.
-- [Redis Documentation](https://redis.io/docs/) — reference for Redis configuration and usage.
-- [vsftpd Manual](https://security.appspot.com/vsftpd/vsftpd_conf.html) — configuration reference for the vsftpd FTP server.
-- [Adminer](https://www.adminer.org/) — official page for the Adminer database management tool.
-- [Lighttpd Documentation](https://redmine.lighttpd.net/projects/lighttpd/wiki) — reference for the Lighttpd web server.
-- [cAdvisor (GitHub)](https://github.com/google/cadvisor) — container monitoring tool by Google.
+Useful inspection commands:
 
-### AI Usage
-AI was used to:
-
-    Write and structure this README 
-
----
-
-## Project Structure
-
+```bash
+docker compose -f srcs/docker-compose.yml logs --tail=100
+docker compose -f srcs/docker-compose.yml logs -f wordpress
+docker compose -f srcs/docker-compose.yml exec nginx nginx -t
 ```
+
+## Storage and initialization
+
+| Data | Host directory | Container directory |
+| --- | --- | --- |
+| WordPress files | `/home/hdazia/data/wordpress` | `/var/www/html` |
+| MariaDB files | `/home/hdazia/data/mariadb` | `/var/lib/mysql` |
+
+The Compose volumes use the local driver with bind options. Removing a volume definition does not erase files in these host directories.
+
+Initialization guards differ by service:
+
+- MariaDB checks whether its database directory exists.
+- WordPress checks for `wp-config.php`.
+- NGINX uses `/etc/.firstrun` to guard certificate generation.
+
+Changing a password file alone does not update credentials already stored in MariaDB or WordPress. Container rebuilds also keep bind-mounted data; manage existing credentials through the relevant service.
+
+## Design choices
+
+| Comparison | Choice in this project |
+| --- | --- |
+| Virtual machines vs containers | Containers share the host kernel; the project can run inside a Linux VM |
+| Secrets vs environment variables | Passwords enter as mounted files; usernames and domain settings use `srcs/.env` |
+| Host vs bridge networking | A custom bridge provides service-name discovery; published ports allow host access |
+| Named volumes vs bind mounts | Named Compose volumes point to explicit host directories through bind options |
+
+## Troubleshooting
+
+- **Redis Dockerfile not found:** apply the filename workaround in the quick start.
+- **Missing secret or environment file:** create all five password files and `srcs/.env`, then rerun the Compose configuration check.
+- **Site does not resolve:** check your hosts entry, VM IP, and the NGINX `server_name`.
+- **Container starts but the site is unavailable:** inspect WordPress and MariaDB logs. Compose startup ordering does not guarantee service readiness.
+- **Fresh-looking containers still use old data:** inspect the bind-mounted host directories; rebuilding does not reset their contents.
+
+## Repository layout
+
+```text
 Inception42/
-├── makefile                       # Build/run commands (up, down, clean, fclean, re)
-├── README.md                      # This file
-├── script.sh                      # Utility script
-├── secrets/                       # Docker secrets (password files)
-│   ├── db_password.txt
-│   ├── db_root_password.txt
-│   ├── ftp_password.txt
-│   ├── wordpress_admin_password.txt
-│   └── wordpress_password.txt
+├── README.md
+├── DEV_DOC.md
+├── USER_DOC.md
+├── makefile
 └── srcs/
-    ├── docker-compose.yml         # Service orchestration
+    ├── docker-compose.yml
     └── requirements/
-        ├── mariadb/               # MariaDB container
-        │   ├── Dockerfile
-        │   ├── conf/mariadb.conf
-        │   └── tools/mariadb.sh
-        ├── nginx/                 # NGINX container
-        │   ├── Dockerfile
-        │   ├── conf/nginx.conf
-        │   └── tools/nginx.sh
-        ├── wordpress/             # WordPress + PHP-FPM container
-        │   ├── Dockerfile
-        │   ├── conf/www.conf
-        │   └── tools/wordpress.sh
+        ├── nginx/
+        ├── wordpress/
+        ├── mariadb/
         └── bonus/
-            ├── Adminer/           # Adminer (DB management UI)
-            │   └── Dockerfile
-            ├── cadivsor/          # cAdvisor (monitoring)
-            │   └── Dockerfile
-            ├── ftp/               # vsftpd (FTP server)
-            │   ├── Dockerfile
-            │   ├── conf/vsftpd.conf
-            │   └── tools/ftp.sh
-            ├── redis/             # Redis (object cache)
-            │   ├── dockerfile
-            │   └── tools/redis.sh
-            └── static_site/       # Lighttpd (static HTML page)
-                ├── Dockerfile
-                ├── conf/conf
-                └── tools/index.html
+            ├── Adminer/
+            ├── cadivsor/
+            ├── ftp/
+            ├── redis/
+            └── static_site/
 ```
+
+Create `srcs/.env` and the root `secrets/` directory locally; they are not included in the tracked tree. The `cadivsor` directory spelling matches the repository.
+
+## Resources and AI usage
+
+- [Docker documentation](https://docs.docker.com/)
+- [Docker Compose reference](https://docs.docker.com/reference/compose-file/)
+- [NGINX documentation](https://nginx.org/en/docs/)
+- [WP-CLI commands](https://developer.wordpress.org/cli/commands/)
+- [MariaDB documentation](https://mariadb.com/kb/en/)
+- [Redis documentation](https://redis.io/docs/)
+
+AI assisted with writing and structuring this README. Build commands, service configuration, paths, and initialization behavior were checked against the repository files.
